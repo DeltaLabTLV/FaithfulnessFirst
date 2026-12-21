@@ -1,0 +1,10 @@
+# Top-level config for scripts/run_full_pipeline.py.
+manifest: phase1
+skip_train: false
+nproc_per_node: 1
+
+hydra:
+  job:
+    chdir: false
+  run:
+    dir: ${oc.env:DATA_OUTPUT_ROOT,${oc.env:HOME}/xai_recsys_data}/full_pipeline/.hydra/${now:%Y-%m-%d_%H-%M-%S}

@@ -1,0 +1,158 @@
+# @package _global_
+#
+# ── Iso-budget operating point: Q = 10 (objective-sweep format) ─────────────
+#
+# Knobs solved with the SAME DOCUMENTED formulas as q50/q100/q1000, so this
+# budget is methodologically consistent with the rest of the family.
+#
+# Every search/selection method (spinrec, pls, lxr_itf) appears under all three
+# selection objectives (del / ins / hm) via aliases where it fits; knobs are
+# re-solved per objective from its probes-per-candidate c (del/ins: c=1, hm:
+# c=2 — the hm audit runs BOTH a truncate and a retain probe per candidate
+# per ke):
+#
+#   method       formula (c-general)              del/ins (c=1)     hm (c=2)
+#   spinrec      (Nb+1)*2(P+1) + c*K*(Nb+2)       INFEASIBLE     INFEASIBLE
+#   lxr_itf      4*tau + c*K*(tau+1)              tau=0 (no-op)  tau=0 (no-op)
+#   pls          c*K*EB                           EB=2            EB=1
+#   lime S=10 · lire Np=9 · shap 4*Nb, Nb=2 · ig 2(P+1), P=4
+#
+# K=5 (ke grid), spinrec P=2. `num_restarts = max(2, EB//5)`, as in the other
+# budget files.
+#
+# ── EXCLUDED at Q=10 ───────────────────────────────────────────────────────
+#   spinrec  no feasible Nb: even Nb=0 costs (0+1)*2(P+1) + K*(0+2) = 16
+#            (del/ins) / 26 (hm) under the documented formula. Excluded on
+#            BUDGET grounds.
+#   lxr_itf  only tau=0 fits (5 / 10). tau=0 runs zero refinement steps, so
+#            `_optimize_mask_candidates` returns [m_init] and the output is
+#            identical to plain `lxr` (inference_time.py:194-196, and
+#            `select` short-circuits at len==1). Excluded as a DUPLICATE, not
+#            on budget grounds — three identical columns add nothing.
+#   reverse  NOT a budget question: `supported_families = {SEQUENTIAL}`
+#            (reverse.py:34), so on a HISTORY_VECTOR recommender the evaluator
+#            raises at construction (evaluator.py:190-194). `pop` takes its
+#            slot as the second Q=0 baseline.
+#
+# ── Realized-vs-documented note (documentation only; knobs follow the docs) ─
+# One entry still spends more at runtime than the documented formula predicts
+# (pls_hm below, present in q50/q100/q1000 too). lire's H-dependent overspend
+# is FIXED as of lire.py's bounded_budget=true default:
+#   lire     realized cost is `max(Np, min_perturbations) + 1` (lire.py's
+#            n_pert formula + the always-prepended all-ones row),
+#            min_perturbations=10 by default — INDEPENDENT of H. At Np=9
+#            (this budget) realized = max(9,10)+1 = 11 for every user: a
+#            fixed +1 over Q=10, not a data-dependent ceiling. Pre-fix this
+#            floored at `max(Np, 2H, 10)+1`, unbounded in H (ML1M median
+#            H=60 -> ~121 realized against a Q=10 request). Legacy behavior
+#            is still reachable via `all_explainers.lire.params.
+#            bounded_budget=false` (bit-identical to the pre-fix code) to
+#            reproduce prior published numbers.
+#   pls_hm   `_parallel_local_search` evaluates all `restarts` chains per round
+#            and breaks only after a full round (pls.py:56-57,70,99-101), so
+#            EB=1 with r=2 evaluates 2 rows -> realized 2*K*2 = 20. r must
+#            divide EB to hit the documented number. Same effect makes the
+#            committed q50 pls_hm (EB=5, r=2) realize 60 against Q=50.
+#
+# PLS caveat (measured at Q=100): switching PLS's SEARCH objective reshapes the
+# whole search — ins/hm variants lose badly on deletion; keep them as
+# diagnostics, not leaderboard entries. At EB<=2 pls is a near-random subset
+# pick rather than a search — read these columns as a floor reference.
+budget_q: 10
+
+all_explainers:
+  # ── Q = 0 ─────────────────────────────────────────────────────────────────
+  random:
+    name: random
+    params:
+      seed: 42          # seeded so the score is identical across budgets
+  pop:
+    name: pop
+    params: {}          # data_loader auto-injected (run_explainer_eval.py:68)
+  lxr:
+    name: lxr
+    params:
+      wandb_path: ${lxr_artifact}
+
+  # ── Q > 0, fixed methods ──────────────────────────────────────────────────
+  lime:
+    name: lime
+    params:
+      num_samples: 10
+      kernel_width: null
+      alpha: 1.0
+      keep_prob: 0.5
+      max_forward_batch: ${max_forward_batch}
+      seed: 42
+
+  lire:
+    name: lire
+    params:
+      proba_seq: 0.5
+      num_samples_seq: 9
+      num_of_perturbations: 9
+      proba: 0.1
+      sample_factor: 2       # legacy-path only (bounded_budget=false); ignored by default
+      min_perturbations: 10  # bounded_budget=true floor; realized = max(9,10)+1 = 11
+      bounded_budget: true
+      max_forward_batch: ${max_forward_batch}
+      seed: 42
+
+  shap:
+    name: shap
+    params:
+      num_baselines: 2            # 4*Nb = 8 <= Q; 2 is captum's hard minimum
+      baseline_pool_size: 8       # shap flattens the pool to ROWS:
+                              # pool*batch >= num_baselines (8*16=128 >= 2 at ncf bs=16)
+      multiply_by_inputs: true
+      seed: 42
+
+  ig:
+    name: ig
+    params:
+      num_steps: 4                # 2(P+1) = 10 <= Q
+
+  # ── search / selection methods × objectives ───────────────────────────────
+  pls:
+    name: pls
+    params: &pls_base
+      selection_objective: del
+      eval_budget: 2              # c*K*EB = 10 <= Q
+      num_restarts: 2             # = max(2, EB//5)
+      temp_decay: 0.95
+      temp_init: 0.05           # SA start temp in objective (CDCG) units
+      max_forward_batch: ${max_forward_batch}
+      max_seq_len: 30
+      seed: 42
+  pls_ins:
+    name: pls
+    alias: pls_ins
+    params:
+      <<: *pls_base
+      selection_objective: ins
+  pls_hm:
+    name: pls
+    alias: pls_hm
+    params:
+      <<: *pls_base
+      selection_objective: hm
+      eval_budget: 1              # c=2: c*K*EB = 10 <= Q
+      num_restarts: 1             # MUST divide EB: the initial round of
+                                  # _parallel_local_search evaluates ALL
+                                  # `restarts` chains (pls.py:71,76) before
+                                  # the trimming loop, so r=2 with EB=1 spends
+                                  # 2 evals -> c*K*2 = 20 > Q. r=1 costs 10 == Q.
+
+  # spinrec / lxr_itf / reverse: no usable entry at Q=10 (see header).
+
+explainers:
+  - ${all_explainers.random}
+  - ${all_explainers.pop}
+  - ${all_explainers.lxr}
+  - ${all_explainers.lime}
+  - ${all_explainers.lire}
+  - ${all_explainers.shap}
+  - ${all_explainers.ig}
+  - ${all_explainers.pls}
+  - ${all_explainers.pls_ins}
+  - ${all_explainers.pls_hm}

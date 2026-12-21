@@ -1,0 +1,7 @@
+name: gru4rec
+family: sequential
+hidden_dim: 64
+dropout: 0.2
+num_layers: 2
+max_seq_len: 200
+label_smoothing: 0.1

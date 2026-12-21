@@ -1,0 +1,10 @@
+# Zvuk (music streaming).
+name: zvuk
+raw_path: ${oc.env:RAW_DATA_DIR}/Zvuk.csv
+user_col: user_id
+item_col: track_id
+timestamp_col: datetime
+rating_col: null
+rating_threshold: null
+format: csv
+csv_sep: ","

@@ -1,0 +1,10 @@
+# YooChoose (RecSys Challenge 2015). Session-based.
+name: yoochoose
+raw_path: ${oc.env:RAW_DATA_DIR}/YooChoose.csv
+user_col: session_id
+item_col: item_id
+timestamp_col: ts
+rating_col: null
+rating_threshold: null
+format: csv
+csv_sep: ","

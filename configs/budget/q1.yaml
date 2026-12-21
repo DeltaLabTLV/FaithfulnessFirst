@@ -1,0 +1,48 @@
+# @package _global_
+#
+# ── Iso-budget operating point: Q = 1 ──────────────────────────────────────
+#
+# NOTHING with Q>0 fits a single recommender query. Cheapest feasible configs,
+# from the cost formulas in q10.yaml (K=5, spinrec P=2, c=1 del/ins, c=2 hm):
+#
+#   ig       2(P+1), P>=1                       ->  4   (P=0 divides by zero,
+#                                                        spinrec.py:271)
+#   shap     4*Nb,   Nb>=2 (captum minimum)     ->  8
+#   pls      c*K*restarts*ceil(EB/restarts)     ->  5   (EB=1, r=1)
+#   lime     S=1 is the all-ones anchor row only, i.e. zero perturbations, and
+#            Ridge would fit on a single sample
+#   lire     max(Np, min_perturbations) + 1       -> 11   floor (min_perturbations=10,
+#                                                        bounded_budget=true default,
+#                                                        independent of H), any Np<=9
+#   lxr_itf  tau=0 fits at 0 but the refine loop never runs, so the output is
+#            identical to plain `lxr` (inference_time.py:194-196)
+#   spinrec  Nb=0 fits at 6 but the mean candidate is skipped and `select`
+#            short-circuits, making it bit-identical to `ig` (ig.py builds
+#            SPINRec with method="zeros", num_baseline_samples=0)
+#
+# So this budget contains exactly the Q=0 methods. They are seeded, so their
+# scores here are IDENTICAL to the Q=0 columns of every other budget — this
+# tab is a consistency check, not new information.
+#
+# `reverse` is a Q=0 method too but is SEQUENTIAL-only (reverse.py:34) and
+# raises at evaluator construction on a history-vector recommender, so it is
+# absent; `pop` occupies the second baseline slot.
+budget_q: 1
+
+all_explainers:
+  random:
+    name: random
+    params:
+      seed: 42          # seeded so the score is identical across budgets
+  pop:
+    name: pop
+    params: {}          # data_loader auto-injected (run_explainer_eval.py:68)
+  lxr:
+    name: lxr
+    params:
+      wandb_path: ${lxr_artifact}
+
+explainers:
+  - ${all_explainers.random}
+  - ${all_explainers.pop}
+  - ${all_explainers.lxr}

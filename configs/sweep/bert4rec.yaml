@@ -1,0 +1,45 @@
+# W&B sweep for BERT4Rec (sequential).
+#
+# Shared base (every model sweeps these): hidden_dim, dropout, lr,
+# weight_decay, batch_size.
+# Sequential-specific: num_layers, num_heads, max_seq_len, label_smoothing.
+program: scripts/train.py
+command:
+  - ${env}
+  - ${interpreter}
+  - ${program}
+  - recommender=bert4rec
+  - ${args_no_hyphens}
+method: bayes
+metric:
+  name: val/hr@10
+  goal: maximize
+parameters:
+  # --- shared base ---
+  recommender.hidden_dim:
+    values: [32, 64, 128, 256]
+  recommender.dropout:
+    distribution: uniform
+    min: 0.1
+    max: 0.5
+  trainer.optimizer.lr:
+    distribution: log_uniform_values
+    min: 0.0001
+    max: 0.01
+  trainer.optimizer.weight_decay:
+    distribution: log_uniform_values
+    min: 0.000001
+    max: 0.01
+  trainer.batch_size:
+    values: [128, 256, 512]
+  # --- sequential-specific ---
+  recommender.num_layers:
+    values: [1, 2, 4]
+  recommender.num_heads:
+    values: [2, 4, 8]
+  recommender.max_seq_len:
+    value: 200
+  recommender.label_smoothing:
+    distribution: uniform
+    min: 0.0
+    max: 0.2

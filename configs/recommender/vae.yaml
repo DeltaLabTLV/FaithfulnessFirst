@@ -1,0 +1,8 @@
+name: vae
+family: history_vector
+hidden_dim: 512
+dropout: 0.5
+latent_dim: null
+kl_weight: 0.2  # β in β-VAE; the sweep overrides this.
+encoder_dims: [600, 200]
+total_anneal_steps: 4000

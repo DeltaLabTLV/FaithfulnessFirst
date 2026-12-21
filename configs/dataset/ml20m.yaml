@@ -1,0 +1,10 @@
+# MovieLens-20M.
+name: ml20m
+raw_path: ${oc.env:RAW_DATA_DIR}/Movielens-20m.csv
+user_col: user_id
+item_col: item_id
+timestamp_col: timestamp
+rating_col: rating
+rating_threshold: null
+format: csv
+csv_sep: ","

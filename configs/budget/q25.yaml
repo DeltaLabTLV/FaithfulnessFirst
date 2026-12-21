@@ -1,0 +1,164 @@
+# @package _global_
+#
+# ── Iso-budget operating point: Q = 25 (objective-sweep format) ────────────
+#
+# Knobs solved with the same documented formulas as q50/q100/q1000. Search
+# methods appear under all three selection objectives (del / ins / hm) via
+# aliases where they fit; knobs re-solved per objective from its
+# probes-per-candidate c (del/ins: c=1, hm: c=2 — the hm audit runs BOTH a
+# truncate and a retain probe per candidate per ke):
+#
+#   method       formula (c-general)              del/ins (c=1)   hm (c=2)
+#   spinrec      (Nb+1)*2(P+1) + c*K*(Nb+2)       EXCLUDED     EXCLUDED
+#   lxr_itf      4*tau + c*K*(tau+1)              tau=2 -> 23  tau=1 -> 24
+#   pls          c*K*restarts*ceil(EB/restarts)   EB=5  -> 25  EB=2  -> 20
+#   lime S=25 · lire Np=24 · shap 4*Nb, Nb=6 -> 24 · ig 2(P+1), P=11 -> 24
+#
+# K=5 (ke grid), spinrec P=2.
+#
+# ⚠ pls `num_restarts` DEVIATES from the `max(2, EB//5)` rule the other budgets
+# use. That rule gives r=2 here, and the REALIZED cost is
+# c*K*r*ceil(EB/r) = 1*5*2*ceil(5/2) = 30 > Q — `_parallel_local_search`
+# evaluates all `restarts` chains every round and breaks only after a full
+# round (pls.py:56-57,70,99-101), so the spend rounds UP to a multiple of r.
+# r must therefore DIVIDE EB. r=1 (one chain, 5 annealing iterations) is used
+# in preference to r=5 (five chains x 1 iteration = a random 5-subset pick,
+# no search at all). State this deviation wherever q25 pls numbers are reported.
+#
+# ── EXCLUDED at Q=25 ───────────────────────────────────────────────────────
+#   spinrec  Nb=1 costs 11*1+16 = 27 > 25 (del/ins) and 16*1+26 = 42 (hm).
+#            Nb=0 costs 16 and would "fit", but the mean candidate is a no-op
+#            at Nb=0 (spinrec.py:220) leaving ONE candidate, and
+#            `CandidateAuditor.select` short-circuits with zero probes
+#            (selection.py:235-236) — bit-identical to `ig`. A duplicate
+#            column, so all three spinrec aliases are omitted.
+#            P cannot be lowered to buy room: P=0 makes
+#            `avg_grad = grad_sum / num_steps` divide by zero (spinrec.py:271).
+#   reverse  SEQUENTIAL-only (reverse.py:34); raises at evaluator construction
+#            on a history-vector recommender. `pop` takes the second baseline
+#            slot, as in q10.
+#
+# lire realized cost (bounded_budget=true, lire.py's default): `max(Np,
+# min_perturbations) + 1` = max(24,10)+1 = 25, independent of H. Pre-fix this
+# floored at `max(Np, 2H, 10)+1`, unbounded in H — see q10.yaml's note for
+# the fix history; that legacy formula is still reachable via
+# params.bounded_budget=false.
+budget_q: 25
+
+all_explainers:
+  # ── Q = 0 ─────────────────────────────────────────────────────────────────
+  random:
+    name: random
+    params:
+      seed: 42          # seeded so the score is identical across budgets
+  pop:
+    name: pop
+    params: {}          # data_loader auto-injected (run_explainer_eval.py:68)
+  lxr:
+    name: lxr
+    params:
+      wandb_path: ${lxr_artifact}
+
+  # ── Q > 0, fixed methods ──────────────────────────────────────────────────
+  lime:
+    name: lime
+    params:
+      num_samples: 25
+      kernel_width: null
+      alpha: 1.0
+      keep_prob: 0.5
+      max_forward_batch: ${max_forward_batch}
+      seed: 42
+
+  lire:
+    name: lire
+    params:
+      proba_seq: 0.5
+      num_samples_seq: 24
+      num_of_perturbations: 24
+      proba: 0.1
+      sample_factor: 2       # legacy-path only (bounded_budget=false); ignored by default
+      min_perturbations: 10  # bounded_budget=true floor; realized = max(24,10)+1 = 25 (exact)
+      bounded_budget: true
+      max_forward_batch: ${max_forward_batch}
+      seed: 42
+
+  shap:
+    name: shap
+    params:
+      num_baselines: 6            # 4*Nb = 24 <= Q
+      baseline_pool_size: 8       # shap flattens the pool to ROWS:
+                              # pool*batch >= num_baselines (8*16=128 >= 6 at ncf bs=16)
+      multiply_by_inputs: true
+      seed: 42
+
+  ig:
+    name: ig
+    params:
+      num_steps: 11               # 2(P+1) = 24 <= Q
+
+  # ── search / selection methods × objectives ───────────────────────────────
+  pls:
+    name: pls
+    params: &pls_base
+      selection_objective: del
+      eval_budget: 5              # 1*5*1*ceil(5/1) = 25 <= Q
+      num_restarts: 1             # MUST divide eval_budget — see header
+      temp_decay: 0.95
+      temp_init: 0.05           # SA start temp in objective (CDCG) units
+      max_forward_batch: ${max_forward_batch}
+      max_seq_len: 30
+      seed: 42
+  pls_ins:
+    name: pls
+    alias: pls_ins
+    params:
+      <<: *pls_base
+      selection_objective: ins
+  pls_hm:
+    name: pls
+    alias: pls_hm
+    params:
+      <<: *pls_base
+      selection_objective: hm
+      eval_budget: 2              # c=2: 2*5*1*ceil(2/1) = 20 <= Q
+      num_restarts: 1
+
+  lxr_itf:
+    name: lxr_itf
+    params: &lxr_itf_base
+      wandb_path: ${lxr_artifact}
+      refine_target: mask
+      n_steps: 2                  # 4*2 + 1*5*3 = 23 <= Q
+      lr: 0.1
+      selection_objective: del
+  lxr_itf_ins:
+    name: lxr_itf
+    alias: lxr_itf_ins
+    params:
+      <<: *lxr_itf_base
+      selection_objective: ins
+  lxr_itf_hm:
+    name: lxr_itf
+    alias: lxr_itf_hm
+    params:
+      <<: *lxr_itf_base
+      n_steps: 1                  # c=2: 4*1 + 2*5*2 = 24 <= Q
+      selection_objective: hm
+
+  # spinrec / reverse: no usable entry at Q=25 (see header).
+
+explainers:
+  - ${all_explainers.random}
+  - ${all_explainers.pop}
+  - ${all_explainers.lxr}
+  - ${all_explainers.lime}
+  - ${all_explainers.lire}
+  - ${all_explainers.shap}
+  - ${all_explainers.ig}
+  - ${all_explainers.pls}
+  - ${all_explainers.pls_ins}
+  - ${all_explainers.pls_hm}
+  - ${all_explainers.lxr_itf}
+  - ${all_explainers.lxr_itf_ins}
+  - ${all_explainers.lxr_itf_hm}

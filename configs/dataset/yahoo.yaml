@@ -1,0 +1,15 @@
+# Yahoo! Music subset.
+#
+# LXR / SPINRec keep only interactions whose rating exceeds 70 (out of 100)
+# when building the history-vector multi-hot matrix; the threshold is applied
+# by the preprocessing pipeline. No timestamps in this subset — sequential
+# modeling is not applicable.
+name: yahoo
+raw_path: ${oc.env:RAW_DATA_DIR}/Yahoo_ratings.csv
+user_col: user_id
+item_col: song_id
+timestamp_col: null
+rating_col: rating
+rating_threshold: 70.0
+format: csv
+csv_sep: ","

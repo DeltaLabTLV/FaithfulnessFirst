@@ -1,0 +1,36 @@
+# Default fidelity-evaluation grid: POS@(kr,ke) + CDCG@ke (truncate),
+# DEL@Ke (truncate), INS@Ke + INS-CDCG@ke (retain), NEG@(kr,ke) (truncate_least).
+metrics:
+  - name: pos_kr_ke
+    params: {}
+  - name: cdcg_ke
+    params: {}
+  - name: del_ke
+    params: {}
+  - name: ins_ke
+    params: {}
+  - name: ins_cdcg_ke
+    params: {}
+  - name: neg_kr_ke
+    params: {}
+# hm_ke is DERIVED automatically (no entry needed): whenever both cdcg_ke and
+# ins_cdcg_ke are present and monotonic=true, the evaluator emits
+# {explainer}/hm_ke/rank={r}/ke={k} = mean over users of
+# cummax_ke[ HM(1 - cdcg_trunc, cdcg_retain) on the RAW PAIRED per-ke values ]
+# (paired: both sides of one actual explanation; correcting parents first
+# would mix bests from different explanations and inflate the score).
+ke_grid: [1,2,3,4,5]
+kr_grid: [1,5,10, 20]
+# Which model recommendations to explain. 0 = top-1.
+item_ranks: [0,1,2]
+
+# Monotonic correction (cummin/cummax over ke per user, per metric's
+# monotonic_reduction) is the headline; the raw streaming mean is logged
+# alongside under `<key>_raw`. Set to false to skip the rank-0 post-pass
+# and report only raw for every metric.
+monotonic: true
+
+# Opt-in disk dumps under hydra.run.dir. Both default false so a vanilla
+# eval run produces no on-disk artifacts beyond W&B scalars.
+save_artifacts: false       # per-user results CSV under details/
+save_attributions: false    # raw importance tensors as NPZ under attributions/

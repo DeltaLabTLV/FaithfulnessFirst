@@ -1,0 +1,50 @@
+# W&B sweep for VAE (Mult-VAE-style, history-vector).
+#
+# Architecture RE-PINNED to encoder_dims=[600,200]: the 2026-06-28 search over
+# [256,64]/[512,128]/[600,200] converged to [600,200] on all 8 datasets, so the
+# other two just wasted ~2/3 of trials. (SPINREC2 used [256,64]/[512,128].)
+# Fixed: total_anneal_steps=4000, encoder_dims. kl_weight narrowed to [0.01,0.04].
+# batch_size/dropout/lr search; lr floor raised 1e-4 -> 5e-4 (2026-06-29):
+#   - batch_size: [128, 256, 512, 1024]
+#   - dropout:    uniform 0.0-0.5
+#   - lr:         log_uniform 5e-4-2e-2
+program: scripts/train.py
+command:
+  - ${env}
+  - ${interpreter}
+  - ${program}
+  - recommender=vae
+  - trainer.early_stopping_patience=15
+  - trainer.early_stopping_min_epochs=10
+  - ${args_no_hyphens}
+method: bayes
+metric:
+  name: val/hr@10
+  goal: maximize
+parameters:
+  # --- fixed (consistent winners across sweeps) ---
+  recommender.total_anneal_steps:
+    value: 4000
+  # --- architecture re-pinned (search converged here on all 8 datasets) ---
+  recommender.encoder_dims:
+    value: [600, 200]
+  trainer.batch_size:
+    values: [128, 256, 512, 1024]
+  # --- free search space (wide exploration) ---
+  recommender.dropout:
+    distribution: uniform
+    min: 0.0
+    max: 0.5
+  trainer.optimizer.lr:
+    distribution: log_uniform_values
+    min: 0.0005
+    max: 0.02
+  trainer.optimizer.weight_decay:
+    distribution: log_uniform_values
+    min: 0.000001
+    max: 0.01
+  # Best runs hit 0.02 floor in prior sweeps; shift window down.
+  recommender.kl_weight:
+    distribution: log_uniform_values
+    min: 0.01
+    max: 0.04

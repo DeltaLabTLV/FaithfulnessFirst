@@ -1,0 +1,170 @@
+# @package _global_
+#
+# ── Iso-budget operating point: Q = 1000 (objective-sweep format) ─────────────
+#
+# Every search/selection method (spinrec, pls, lxr_itf) appears under all
+# three selection objectives (del / ins / hm) via aliases; knobs re-solved per
+# objective from its probes-per-candidate c (del/ins: c=1, hm: c=2 — the hm
+# audit runs BOTH a truncate and a retain probe per candidate per ke):
+#
+#   method       formula (c-general)              del/ins (c=1)     hm (c=2)
+#   spinrec      (Nb+1)*2(P+1) + c*K*(Nb+2)       Nb=89           Nb=60
+#   lxr_itf      4*tau + c*K*(tau+1)              tau=110          tau=70
+#   pls          c*K*EB                           EB=200           EB=100
+#   lime S=1000 · lire Np=999 · shap 4*Nb, Nb=250 · ig 2(P+1), P=499
+#
+# K=5 (ke grid), spinrec P=2. `ins` needs only the retain probe (c=1) so it
+# keeps the del-sized knobs. PLS caveat (measured at Q=100): switching PLS's
+# SEARCH objective reshapes the whole search — ins/hm variants lose badly on
+# deletion and hm additionally halves EB; keep them as diagnostics, not
+# leaderboard entries. See q10.yaml/q25.yaml for lire's bounded_budget fix
+# history (its H-dependent overspend is fixed; realized cost here is exactly
+# max(999,10)+1=1000) and PLS num_restarts sizing.
+#
+# Q=1000/hm Nb=60 uses the yaml formula incl. the mean candidate (16Nb+26<=Q);
+# the 2026-08 ablation used Nb=61 (no-mean variant) — difference is below the
+# measured saturation noise (Nb 89->61 moved results by ±0.003).
+budget_q: 1000
+
+all_explainers:
+  # ── Q = 0 ─────────────────────────────────────────────────────────────────
+  random:
+    name: random
+    params:
+      seed: 42          # seeded so the score is identical across budgets
+  reverse:
+    name: reverse
+    params: {}
+  lxr:
+    name: lxr
+    params:
+      wandb_path: ${lxr_artifact}
+
+  # ── Q > 0, fixed methods ──────────────────────────────────────────────────
+  lime:
+    name: lime
+    params:
+      num_samples: 1000
+      kernel_width: null
+      alpha: 1.0
+      keep_prob: 0.5
+      max_forward_batch: ${max_forward_batch}
+      seed: 42
+
+  lire:
+    name: lire
+    params:
+      proba_seq: 0.5
+      num_samples_seq: 999
+      num_of_perturbations: 999
+      proba: 0.1
+      sample_factor: 2       # legacy-path only (bounded_budget=false); ignored by default
+      min_perturbations: 10  # bounded_budget=true floor; realized = max(999,10)+1 = 1000 (exact)
+      bounded_budget: true
+      max_forward_batch: ${max_forward_batch}
+      seed: 42
+
+  shap:
+    name: shap
+    params:
+      num_baselines: 250
+      baseline_pool_size: 32       # shap flattens the pool to ROWS:
+                              # pool*batch >= num_baselines (32*16=512 >= 250 at ncf bs=16)
+      multiply_by_inputs: true
+      seed: 42
+
+  ig:
+    name: ig
+    params:
+      num_steps: 499
+
+  # ── search / selection methods × objectives ───────────────────────────────
+  spinrec:
+    name: spinrec
+    params: &spinrec_base
+      method: sample_random_user
+      seed: 42                    # shared across del/ins/hm: identical baseline streams
+      num_baseline_samples: 89
+      num_steps: 2
+      baseline_pool_size: 96       # spinrec draws whole BATCHES:
+                              # pool >= num_baseline_samples (96 >= 89)
+      selection_objective: del
+  spinrec_ins:
+    name: spinrec
+    alias: spinrec_ins
+    params:
+      <<: *spinrec_base
+      selection_objective: ins
+  spinrec_hm:
+    name: spinrec
+    alias: spinrec_hm
+    params:
+      <<: *spinrec_base
+      num_baseline_samples: 60    # c=2: 16*Nb + 26 <= Q
+      selection_objective: hm
+
+  pls:
+    name: pls
+    params: &pls_base
+      selection_objective: del
+      eval_budget: 200
+      num_restarts: 40            # = max(2, EB//5)
+      temp_decay: 0.95
+      temp_init: 0.05           # SA start temp in objective (CDCG) units
+      max_forward_batch: ${max_forward_batch}
+      max_seq_len: 30
+      seed: 42
+  pls_ins:
+    name: pls
+    alias: pls_ins
+    params:
+      <<: *pls_base
+      selection_objective: ins
+  pls_hm:
+    name: pls
+    alias: pls_hm
+    params:
+      <<: *pls_base
+      selection_objective: hm
+      eval_budget: 100             # c=2: 2*K*EB <= Q
+      num_restarts: 20
+
+  lxr_itf:
+    name: lxr_itf
+    params: &lxr_itf_base
+      wandb_path: ${lxr_artifact}
+      refine_target: mask
+      n_steps: 110
+      lr: 0.1
+      selection_objective: del
+  lxr_itf_ins:
+    name: lxr_itf
+    alias: lxr_itf_ins
+    params:
+      <<: *lxr_itf_base
+      selection_objective: ins
+  lxr_itf_hm:
+    name: lxr_itf
+    alias: lxr_itf_hm
+    params:
+      <<: *lxr_itf_base
+      n_steps: 70                 # c=2: 14*tau + 10 <= Q
+      selection_objective: hm
+
+explainers:
+  - ${all_explainers.random}
+  - ${all_explainers.reverse}
+  - ${all_explainers.lxr}
+  - ${all_explainers.lime}
+  - ${all_explainers.lire}
+  - ${all_explainers.shap}
+  - ${all_explainers.ig}
+  - ${all_explainers.spinrec}
+  - ${all_explainers.spinrec_ins}
+  - ${all_explainers.spinrec_hm}
+  - ${all_explainers.pls}
+  - ${all_explainers.pls_ins}
+  - ${all_explainers.pls_hm}
+  - ${all_explainers.lxr_itf}
+  - ${all_explainers.lxr_itf_ins}
+  - ${all_explainers.lxr_itf_hm}

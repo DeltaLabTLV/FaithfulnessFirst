@@ -1,0 +1,4 @@
+strategy: global_time
+train_quantile: 0.8
+val_quantile: 0.8
+val_split_mode: by_time

@@ -1,0 +1,39 @@
+# W&B bayes sweep for MLP (history-vector).
+#
+# (range tuned 2026-06-29 from prior-sweep results)
+# Switched grid -> bayes: the expanded space (now incl. dropout + weight_decay)
+# is too big to grid under COUNT=30; bayes explores it efficiently.
+# Changes vs prior grid: beta is now continuous uniform [0,4] matching SPINREC2's
+# suggest_float('beta',0,4) (was discrete [0.5,2,4]); lr is a continuous log range
+# with floor 5e-4 (was discrete, min 0.001); dropout + weight_decay are now SEARCHED
+# (were fixed 0) for light regularization on sparse data.
+program: scripts/train.py
+command:
+  - ${env}
+  - ${interpreter}
+  - ${program}
+  - recommender=mlp
+  - ${args_no_hyphens}
+method: bayes
+metric:
+  name: val/hr@10
+  goal: maximize
+parameters:
+  recommender.hidden_dim:
+    values: [32, 64, 256, 512]
+  trainer.optimizer.lr:
+    distribution: log_uniform_values
+    min: 0.001
+    max: 0.01
+  recommender.beta:
+    distribution: uniform
+    min: 0.0
+    max: 4.0
+  trainer.batch_size:
+    values: [256, 512, 1024]
+  recommender.dropout:
+    distribution: uniform
+    min: 0.0
+    max: 0.3
+  trainer.optimizer.weight_decay:
+    values: [0.0, 0.00001, 0.0001]

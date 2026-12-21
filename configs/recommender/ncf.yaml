@@ -1,0 +1,6 @@
+# NCF aligned NeuMF (architecture + loss).
+name: ncf
+family: history_vector
+hidden_dim: 8       # factor_num — GMF width + MLP tower tail 
+dropout: 0.5        # SPINREC2 NCF dropout
+beta: 0.5           # negative-loss weight

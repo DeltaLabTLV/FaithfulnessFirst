@@ -1,0 +1,8 @@
+name: sasrec
+family: sequential
+hidden_dim: 64
+dropout: 0.2
+num_layers: 2
+num_heads: 4
+max_seq_len: 200
+label_smoothing: 0.1

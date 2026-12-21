@@ -1,0 +1,10 @@
+# Diginetica (CIKM Cup 2016). Session-based — `user_id` is the session id.
+name: diginetica
+raw_path: ${oc.env:RAW_DATA_DIR}/Diginetica.csv
+user_col: sessionId
+item_col: itemId
+timestamp_col: timestamp
+rating_col: null
+rating_threshold: null
+format: csv
+csv_sep: ","

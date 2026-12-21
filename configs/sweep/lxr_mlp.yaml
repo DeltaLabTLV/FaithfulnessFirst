@@ -1,0 +1,45 @@
+# W&B sweep for LXR on MLP (history-vector MLP net).
+# Driven by scripts/run_lxr_sweep.py -> scripts/train_lxr.py.
+# Set recommender_artifact below to the trained MLP to explain before running.
+program: scripts/train_lxr.py
+command:
+  - ${env}
+  - ${interpreter}
+  - ${program}
+  - recommender=mlp
+  - recommender_artifact.local_path=/noamk102/user/yagelalfasi/RobustnessCheck/Fideleity/xAi_att_methods_Recsys/processed_data/ML1M/checkpoints/ml1m/mlp/final_mlp.pt
+  - lxr.num_epochs=50
+  - ${args_no_hyphens}
+method: bayes
+metric:
+  name: val/cdcg_ke
+  goal: minimize
+parameters:
+  # --- training ---
+  lxr.lr:
+
+    distribution: log_uniform_values
+    min: 0.0001
+    max: 0.002
+  lxr.lambda_pos:
+    distribution: uniform
+    min: 5.0
+    max: 15.0
+  lxr.lambda_neg:
+    distribution: uniform
+    min: 0.0
+    max: 5.0
+  lxr.lambda_l1:
+#    distribution: uniform
+    value: 1.0
+#    min: 1.0
+#    max: 1.0
+  lxr.dropout:
+    distribution: uniform
+    min: 0.0
+    max: 0.4
+  lxr.batch_size:
+    values: [8, 16, 32, 64]
+  # --- history-vector MLP net ---
+  lxr.expl_dim:
+    values: [32, 64, 128]

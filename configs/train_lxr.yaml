@@ -1,0 +1,58 @@
+# composed by scripts/train_lxr.py
+defaults:
+  - dataset: ml1m
+  - recommender: mlp
+  - _self_
+
+split_strategy: ${oc.env:SPLIT_STRATEGY,random_fraction}
+split_params: ${oc.env:SPLIT_PARAMS,test0.20_val0.10_seed42}
+splits_dir: ${oc.env:DATA_OUTPUT_ROOT,${oc.env:HOME}/xai_recsys_data}/splits/${dataset.name}/${split_strategy}/${split_params}
+
+ckpt_dir: ${oc.env:DATA_OUTPUT_ROOT,${oc.env:HOME}/xai_recsys_data}/lxr_checkpoints/${dataset.name}/${recommender.name}/${split_strategy}
+
+recommender_artifact:
+  wandb_path: null  # at least one of wandb_path/local_path; wandb_path wins if both set
+  local_path: null
+
+lxr:
+  num_epochs: 50
+  batch_size: 128
+  lr: 0.001
+  weight_decay: 0.0
+  lambda_pos: ???
+  lambda_neg: ???
+  lambda_l1: ???
+  loss: ce
+  loss_pos: null
+  loss_neg: null
+  loss_l1: null
+  grad_clip: 1.0
+  num_workers: 4
+  early_stopping_patience: 5
+  early_stopping_min_epochs: 10
+  monitor_ke: [1, 5, 10]
+  dropout: 0.1
+  # sequential transformer net
+  n_head: 2
+  num_layers: 2
+  freeze_item_embedding: true
+  # history-vector MLP net
+  expl_dim: 128
+
+primary_metric: cdcg_ke
+primary_metric_goal: minimize
+
+final_run: false  # set by run_lxr_sweep.py for the final train+val retrain
+final_run_tag: final_optimized
+
+wandb:
+  project: xai_lxr_${recommender.name}_${dataset.name}
+  entity: ${oc.env:WANDB_ENTITY,null}
+  tags: []
+  artifact_alias: best
+
+hydra:
+  job:
+    chdir: false
+  run:
+    dir: ${ckpt_dir}/.hydra/${now:%Y-%m-%d_%H-%M-%S}

@@ -1,0 +1,10 @@
+# MovieLens-1M. Feeds both sequential and history-vector pipelines.
+name: ml1m
+raw_path: ${oc.env:RAW_DATA_DIR}/Movielens-1m.csv
+user_col: user_id
+item_col: item_id
+timestamp_col: timestamp
+rating_col: ratings
+rating_threshold: null
+format: csv
+csv_sep: ","

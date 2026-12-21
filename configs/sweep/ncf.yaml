@@ -1,0 +1,39 @@
+# W&B sweep for NCF (NeuMF-style, history-vector).
+# Per-catalog scoring is O(B·V·D); keep hidden_dim modest relative to MLP/VAE.
+#
+# Shared base (every model sweeps these): hidden_dim, dropout, lr,
+# weight_decay, batch_size. NCF has no architecture-specific knobs.
+program: scripts/train.py
+command:
+  - ${env}
+  - ${interpreter}
+  - ${program}
+  - recommender=ncf
+  - ${args_no_hyphens}
+method: bayes
+metric:
+  name: val/hr@10
+  goal: maximize
+parameters:
+  # --- shared base ---
+  # (range tuned 2026-06-29 from prior-sweep results)
+  # hidden_dim narrowed: 32 won every dataset; 128/256 never won and are the most
+  # expensive (O(B·V·D)). dropout floor raised (winners clustered 0.24-0.48).
+  # lr floor raised 1e-4 -> 5e-4: bayes kept picking ~1e-4 on hard datasets
+  # (yoochoose lr=0.0001) which undertrains within the epoch budget.
+  recommender.hidden_dim:
+    values: [32, 64]
+  recommender.dropout:
+    distribution: uniform
+    min: 0.2
+    max: 0.5
+  trainer.optimizer.lr:
+    distribution: log_uniform_values
+    min: 0.0005
+    max: 0.01
+  trainer.optimizer.weight_decay:
+    distribution: log_uniform_values
+    min: 0.000001
+    max: 0.01
+  trainer.batch_size:
+    values: [128, 256, 512, 1024]
