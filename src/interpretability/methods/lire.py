@@ -62,10 +62,17 @@ class LIREExplainer(BaseExplainer):
         sample_factor: SEQ/HV — legacy-path (bounded_budget=False) only.
             Perturbation rows scale as ``sample_factor * H`` so
             ``LassoLarsIC``'s n_samples > n_features requirement holds.
-        seed: Base seed; the per-call generator is seeded ``seed +
-            call_count`` and advanced each ``explain``. ``None`` → global RNG.
+        seed: Base seed; each user's generator is seeded ``seed +
+            user_id``, so masks don't depend on batch order or DDP world
+            size. ``None`` → global RNG.
             Not consulted by ``LassoLarsCV`` (LARS path is deterministic;
             no ``random_state`` parameter exists).
+        max_explainable_positions: SEQ only. When set, ``_explain_seq``
+            restricts ``expl_positions`` to the last N before building the
+            keep-mask (mirrors ``brute_force``'s ``max_seq_len`` truncation
+            to the last N explainable positions). ``None`` (default) — no
+            truncation, unchanged behavior. Not consulted by the
+            HISTORY_VECTOR branch.
     """
 
     name = "lire"
@@ -85,6 +92,7 @@ class LIREExplainer(BaseExplainer):
         sample_factor: int = 2,
         min_perturbations: int = 10,
         bounded_budget: bool = True,
+        max_explainable_positions: int | None = None,
         seed: int | None = None,
     ) -> None:
         super().__init__(recommender, device=device)
@@ -96,8 +104,8 @@ class LIREExplainer(BaseExplainer):
         self.sample_factor = sample_factor
         self.min_perturbations = min_perturbations
         self.bounded_budget = bounded_budget
+        self.max_explainable_positions = max_explainable_positions
         self.seed = seed
-        self._call_count = 0
 
     # ── Public interface ──────────────────────────────────────────────────────
 
@@ -106,17 +114,16 @@ class LIREExplainer(BaseExplainer):
             return self._explain_hv(inp)
         return self._explain_seq(inp)
 
-    def _maybe_generator(self, device: torch.device) -> torch.Generator | None:
-        """Seeded generator advanced per call, or ``None`` → global RNG.
-        Mirrors RandomExplainer / LimeExplainer: a fixed ``seed`` yields
-        reproducible masks regardless of batch order; ``None`` defers to the
+    def _maybe_generator(self, device: torch.device, user_id: int) -> torch.Generator | None:
+        """Per-user seeded generator, or ``None`` → global RNG.
+        Seeding by ``user_id`` (not a call counter) gives each user the same
+        masks whatever batch/DDP rank they land in; ``None`` defers to the
         global RNG the trainer already seeds.
         """
         if self.seed is None:
             return None
         gen = torch.Generator(device=device)
-        gen.manual_seed(self.seed + self._call_count)
-        self._call_count += 1
+        gen.manual_seed(self.seed + user_id)
         return gen
 
     # Above this magnitude a coefficient is numerical noise, not signal — real
@@ -188,7 +195,6 @@ class LIREExplainer(BaseExplainer):
 
         importance = torch.full((B, D), float("-inf"), device=self.device)
 
-        gen = self._maybe_generator(self.device)
         self.recommender.eval()
         with torch.no_grad():
             for b in range(B):
@@ -199,6 +205,7 @@ class LIREExplainer(BaseExplainer):
                 if not explainable_b.any():
                     continue
 
+                gen = self._maybe_generator(self.device, int(inp.user_ids[b]))
                 coefs = self._explain_one_hv(hist_b, target_b, D, gen)
 
                 for idx in explainable_b.nonzero(as_tuple=False).squeeze(1).tolist():
@@ -273,13 +280,17 @@ class LIREExplainer(BaseExplainer):
         importance = torch.full((B, L), float("-inf"), device=self.device)
         has_mask_token = Capability.HAS_MASK_TOKEN in self.recommender.capabilities
 
-        gen = self._maybe_generator(self.device)
         self.recommender.eval()
         with torch.no_grad():
             for b in range(B):
                 seq_b, attn_b, expl_b = input_ids[b], attn_mask[b], expl_mask[b]
 
                 expl_positions = expl_b.nonzero(as_tuple=False).squeeze(1)  # [H_b]
+                if (
+                    self.max_explainable_positions is not None
+                    and expl_positions.shape[0] > self.max_explainable_positions
+                ):
+                    expl_positions = expl_positions[-self.max_explainable_positions:]
                 H_b = expl_positions.shape[0]
                 if H_b == 0:
                     continue
@@ -292,6 +303,7 @@ class LIREExplainer(BaseExplainer):
                     if query_pos.numel() > 0:
                         mask_token = int(seq_b[query_pos[0]].item())
 
+                gen = self._maybe_generator(self.device, int(inp.user_ids[b]))
                 coefs = self._explain_one_seq(
                     history_tensor, mask_token, int(targets[b].item()), L, H_b, gen
                 )
@@ -432,6 +444,7 @@ def _build_lire(
         sample_factor=params.get("sample_factor", 2),
         min_perturbations=params.get("min_perturbations", 10),
         bounded_budget=params.get("bounded_budget", True),
+        max_explainable_positions=params.get("max_explainable_positions"),
         seed=params.get("seed"),
     )
 
