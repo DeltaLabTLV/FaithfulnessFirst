@@ -94,6 +94,12 @@ def main() -> None:
             "in configs/train.yaml is used."
         ),
     )
+    parser.add_argument(
+        "--min-final-epochs",
+        type=int,
+        default=None,
+        help="floor for the final retrain's trainer.num_epochs: max(best_epoch + 1, this); unset = best_epoch",
+    )
     args = parser.parse_args()
 
     sweep_yaml = _ROOT / "configs" / "sweep" / f"{args.sweep}.yaml"
@@ -164,11 +170,17 @@ def main() -> None:
         best_run, metric_name=metric_name, metric_goal=metric_goal
     )
     if best_epoch is not None and best_epoch > 0:
+        final_epochs = (
+            best_epoch
+            if args.min_final_epochs is None
+            else max(best_epoch + 1, args.min_final_epochs)
+        )
         print(
             f"Best epoch in sweep history: {best_epoch} (peak {metric_name}); "
-            f"passing as trainer.num_epochs to the final run."
+            f"final run trainer.num_epochs = {final_epochs} "
+            f"(min_final_epochs={args.min_final_epochs})."
         )
-        best_overrides["trainer.num_epochs"] = best_epoch
+        best_overrides["trainer.num_epochs"] = final_epochs
     else:
         print(
             "Could not infer best epoch from run history; final run will "

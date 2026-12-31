@@ -6,11 +6,13 @@ from typing import Callable, ClassVar, List, TypeAlias
 
 import torch
 
+from src.capabilities import Family
 from src.datasets.tokenizer import PAD_IDX
 from src.interpretability.fidelity.perturbations import (
     RetainPerturbation,
     TruncatePerturbation,
 )
+from src.interpretability.fidelity.metric import target_probability
 from src.interpretability.inputs import Attributions, ExplainInput
 from src.recommenders.base import BaseRecommender
 
@@ -44,11 +46,15 @@ class SelectionObjective(ABC):
         name: Registry key (``del`` / ``ins`` / ``hm``).
         needs_truncate: Whether scoring reads the TRUNCATE-probe CDCG.
         needs_retain: Whether scoring reads the RETAIN-probe CDCG.
+        readout: Which quantity the probe returns -- ``"cdcg"`` (the target's
+            rank, what cdcg_ke/ins_cdcg_ke grade) or ``"prob"`` (the target's
+            probability, what del_ke grades). Same perturbation either way.
     """
 
     name: ClassVar[str]
     needs_truncate: ClassVar[bool]
     needs_retain: ClassVar[bool]
+    readout: ClassVar[str] = "cdcg"
 
     @property
     def probes_per_candidate(self) -> int:
@@ -98,12 +104,72 @@ class HarmonicMeanObjective(SelectionObjective):
         return 2.0 * a * b / (a + b)
 
 
+class DelKeObjective(SelectionObjective):
+    """Necessity measured the way del_ke grades it: the target's probability.
+
+    Same TRUNCATE probe as ``del``, different readout. ``del`` scores the
+    target's RANK (competitive -- it improves when rivals rise); del_ke scores
+    the target's PROBABILITY (absolute). Measured over the 9 HV cells the two
+    rank explainers at only rho ~ +0.50, and PLS sits 1st-3rd on cdcg_ke while
+    7th-14th on del_ke, so optimising one does not optimise the other.
+
+    The graded metric is p(perturbed)/p(original), but the denominator is
+    constant across candidates for a row, so it cancels in the argmax. Only
+    the perturbed probability is needed: no extra forward pass, and
+    ``probes_per_candidate`` stays 1 -- the iso-budget formulas are unchanged.
+    """
+
+    name = "del_ke"
+    needs_truncate = True
+    needs_retain = False
+    readout = "prob"
+
+    def score(self, cdcg_trunc, cdcg_retain):
+        return -cdcg_trunc          # holds the probability under readout="prob"
+
+
+class InsKeObjective(SelectionObjective):
+    """Sufficiency measured the way ins_ke grades it: the target's probability.
+
+    Same RETAIN probe as ``ins``, different readout. ``ins`` scores the
+    target's RANK on the retained-only input (competitive -- it degrades when
+    rivals also survive the retention); ins_ke scores the target's
+    PROBABILITY there (absolute -- how much of the model's original
+    confidence the kept subset restores on its own). The same rank-vs-
+    probability divergence that separates ``del`` from del_ke applies here.
+
+    The graded metric is p(retained)/p(original) (``metrics/ins_ke.py``), but
+    the denominator is constant across candidates for a row, so it cancels in
+    the argmax. Only the retained probability is needed: no extra forward
+    pass, and ``probes_per_candidate`` stays 1 -- the iso-budget formulas are
+    unchanged.
+
+    The readout is dispatched per objective, not per probe
+    (``CandidateAuditor._probe``), so the RETAIN probe returns the probability
+    here exactly as the TRUNCATE probe does for del_ke, after the same
+    unconditional original-history re-mask the evaluator applies to every
+    mode.
+    """
+
+    name = "ins_ke"
+    needs_truncate = False
+    needs_retain = True
+    readout = "prob"
+
+    def score(self, cdcg_trunc, cdcg_retain):
+        # Holds the probability under readout="prob"; unnegated like ``ins``,
+        # because higher retained probability = more sufficient = better.
+        return cdcg_retain
+
+
 _REGISTRY: dict[str, type[SelectionObjective]] = {
     cls.name: cls
     for cls in (
         DeletionObjective,
         InsertionObjective,
         HarmonicMeanObjective,
+        DelKeObjective,
+        InsKeObjective,
     )
 }
 
@@ -158,10 +224,15 @@ class CandidateAuditor:
     """Scores candidate explanations through the evaluator's own probe path.
 
     Both probes use the grading pipeline exactly: the evaluator's
-    Truncate/Retain perturbations, ``full_sort_predict``, and the
-    ``cdcg_ke`` PAD-only, strict-rank convention (no extra masking of the
-    original history for HISTORY_VECTOR) — so the audition objective equals
-    the metric that later grades the chosen explanation.
+    Truncate/Retain perturbations, ``full_sort_predict``, and (HISTORY_VECTOR)
+    the evaluator's original-history re-mask — items the perturbation removed
+    must not re-enter the ranking — applied unconditionally in ``_probe``
+    before either readout, so both the rank (``cdcg``) and probability
+    (``prob``) readouts see exactly what the evaluator grades. The mask
+    always reshapes the ``cdcg`` ranking; for ``prob`` it is a no-op under a
+    sigmoid recommender (the target is never a history item, so its own
+    column is never masked) and a denominator shift under a softmax one —
+    in both cases exactly what the evaluator's del_ke/ins_ke already grade.
 
     Probes call the recommender directly, never the evaluator's counted
     ``_predict`` (the per-batch call invariant must not see them).
@@ -206,7 +277,32 @@ class CandidateAuditor:
     ) -> torch.Tensor:
         perturbed = perturbation.apply(inp, attrs, ke)
         scores, _ = self.recommender.full_sort_predict(perturbed.to_recommender_batch())
+        # Original-history re-mask, unconditional for HISTORY_VECTOR, applied
+        # BEFORE the readout dispatch so it covers both probes exactly like
+        # the evaluator's own (equally unconditional) re-mask -- moved up
+        # from _cdcg, which used to be the only readout that got it.
+        if inp.family is Family.HISTORY_VECTOR:
+            assert inp.history is not None
+            scores = scores.masked_fill(
+                inp.history.to(scores.device).bool(), float("-inf")
+            )
+        if self.objective.readout == "prob":
+            return self._target_prob(inp, scores)
         return self._cdcg(inp, scores)
+
+    def _target_prob(self, inp: ExplainInput, scores: torch.Tensor) -> torch.Tensor:
+        """Target probability, matching del_ke's grading exactly.
+
+        Deliberately does NOT mask PAD: metrics/del_ke.py squashes the raw
+        scores, so under softmax the PAD column sits inside the denominator
+        there too. Masking it here would make the auditor disagree with the
+        grader -- the very defect this objective is meant to avoid.
+        """
+        return target_probability(
+            scores,
+            inp.items_to_explain.to(scores.device),
+            self.recommender.score_activation,
+        )
 
     def _cdcg(self, inp: ExplainInput, scores: torch.Tensor) -> torch.Tensor:
         scores = scores.clone()
@@ -247,8 +343,10 @@ SelectionObjectiveBuilder: TypeAlias = Callable[[], SelectionObjective]
 
 __all__ = [
     "CandidateAuditor",
+    "DelKeObjective",
     "DeletionObjective",
     "HarmonicMeanObjective",
+    "InsKeObjective",
     "InsertionObjective",
     "SelectionObjective",
     "UnknownSelectionObjective",

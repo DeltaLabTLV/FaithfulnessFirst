@@ -157,7 +157,6 @@ class ParallelLocalSearchExplainer(BaseExplainer):
         self.max_seq_len = max_seq_len
         self.max_seq_forward_elems = max_seq_forward_elems
         self.seed = seed
-        self._call_count = 0
         # Adaptive per-path chunk sizes (see _adaptive_batch.run_adaptive).
         self._hv_batch_size = max_forward_batch
         self._seq_batch_size = max_forward_batch
@@ -167,21 +166,23 @@ class ParallelLocalSearchExplainer(BaseExplainer):
     def explain(self, inp: ExplainInput, *, ke: int | None = None) -> Attributions:
         if ke is None:
             raise ValueError("pls is dynamic; the evaluator must pass ke")
-        if self.seed is not None:
-            rng = np.random.default_rng(self.seed + self._call_count)
-            self._call_count += 1
-        else:
-            rng = np.random.default_rng()
 
         self.recommender.eval()
         if inp.family is Family.HISTORY_VECTOR:
-            return self._explain_hv(inp, ke, rng)
-        return self._explain_seq(inp, ke, rng)
+            return self._explain_hv(inp, ke)
+        return self._explain_seq(inp, ke)
+
+    def _row_rng(self, user_id: int) -> np.random.Generator:
+        """Per-user RNG (``seed + user_id``): the search for a user doesn't
+        depend on batch order or DDP world size. ``seed=None`` → unseeded."""
+        if self.seed is None:
+            return np.random.default_rng()
+        return np.random.default_rng(self.seed + user_id)
 
     # ── HISTORY_VECTOR ────────────────────────────────────────────────────────
 
     @torch.no_grad()
-    def _explain_hv(self, inp: ExplainInput, ke: int, rng: np.random.Generator) -> Attributions:
+    def _explain_hv(self, inp: ExplainInput, ke: int) -> Attributions:
         assert inp.history is not None
         history = inp.history.to(self.device)
         explainable = inp.explainable_mask.to(self.device)
@@ -197,7 +198,9 @@ class ParallelLocalSearchExplainer(BaseExplainer):
             hist_b = history[b : b + 1].clone()
             hist_b[0, target] = 0.0  # match brute_force: target zeroed before search
             row = dc_replace(row, history=hist_b)
-            subset = self._search_row_hv(row, cands, ke, rng)
+            subset = self._search_row_hv(
+                row, cands, ke, self._row_rng(int(inp.user_ids[b]))
+            )
             if subset:
                 _assign_importance(importance, b, subset, self.device)
         return Attributions(importance=importance)
@@ -282,7 +285,7 @@ class ParallelLocalSearchExplainer(BaseExplainer):
     # ── SEQUENTIAL ────────────────────────────────────────────────────────────
 
     @torch.no_grad()
-    def _explain_seq(self, inp: ExplainInput, ke: int, rng: np.random.Generator) -> Attributions:
+    def _explain_seq(self, inp: ExplainInput, ke: int) -> Attributions:
         assert inp.input_ids is not None and inp.attention_mask is not None
         explainable = inp.explainable_mask.to(self.device)
         importance = torch.full(
@@ -292,7 +295,9 @@ class ParallelLocalSearchExplainer(BaseExplainer):
         for b in range(inp.batch_size):
             positions = explainable[b].nonzero(as_tuple=False).squeeze(1).tolist()
             positions = positions[-self.max_seq_len:]  # SEQ-only cap
-            subset = self._search_row_seq(row_input(inp, b), positions, ke, rng)
+            subset = self._search_row_seq(
+                row_input(inp, b), positions, ke, self._row_rng(int(inp.user_ids[b]))
+            )
             if subset:
                 _assign_importance(importance, b, subset, self.device)
         return Attributions(importance=importance)

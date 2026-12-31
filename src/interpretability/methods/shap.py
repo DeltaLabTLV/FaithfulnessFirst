@@ -78,9 +78,12 @@ class DeepLiftShapExplainer(BaseExplainer):
     is the L2 norm of the embedding-space attribution.
 
     ``num_baselines`` is the only sampling knob — DeepLiftShap is rule-based,
-    with no perturbation count and no integration steps. ``device`` is only
-    for explainer-allocated scratch; computation always uses the recommender's
-    own device (``self._model_device``).
+    with no perturbation count and no integration steps. ``max_baseline_batch``
+    is a memory-bounding cap only (how many baselines captum scores per
+    ``attribute()`` call) — it has no effect on the attribution values
+    themselves. ``device`` is only for explainer-allocated scratch;
+    computation always uses the recommender's own device
+    (``self._model_device``).
     """
 
     name = "shap"
@@ -95,6 +98,7 @@ class DeepLiftShapExplainer(BaseExplainer):
         device: torch.device | str = "cpu",
         num_baselines: int = 20,
         baseline_pool_size: int = 10,
+        max_baseline_batch: int = 128,
         multiply_by_inputs: bool = True,
         data_loader: torch.utils.data.DataLoader | None = None,
         seed: int | None = None,
@@ -115,11 +119,17 @@ class DeepLiftShapExplainer(BaseExplainer):
             raise ValueError(
                 f"baseline_pool_size must be >= 1, got {baseline_pool_size}."
             )
+        if max_baseline_batch < 2:
+            raise ValueError(
+                f"max_baseline_batch must be >= 2 (captum DeepLiftShap requirement "
+                f"on each chunk), got {max_baseline_batch}."
+            )
 
         # Fail fast (clear ImportError) here if captum is missing — not at import.
         self._dls_cls = _load_deepliftshap()
 
         self.num_baselines = num_baselines
+        self.max_baseline_batch = max_baseline_batch
         self.multiply_by_inputs = multiply_by_inputs
         self._gen: torch.Generator | None = (
             torch.Generator().manual_seed(seed) if seed is not None else None
@@ -176,6 +186,42 @@ class DeepLiftShapExplainer(BaseExplainer):
             idx = torch.randint(total, (n,), generator=self._gen)
         return self._pool_flat[idx]
 
+    @staticmethod
+    def _chunk_bounds(n: int, max_batch: int) -> list[tuple[int, int]]:
+        """Partition ``range(n)`` into contiguous chunks of size <= ``max_batch``,
+        never leaving a trailing chunk of size 1 (captum's DeepLiftShap requires
+        ``baselines.shape[0] > 1`` per call)."""
+        bounds = [(s, min(s + max_batch, n)) for s in range(0, n, max_batch)]
+        if len(bounds) > 1 and bounds[-1][1] - bounds[-1][0] == 1:
+            bounds[-2:] = [(bounds[-2][0], bounds[-1][1])]
+        return bounds
+
+    def _attribute_chunked(self, dls, inputs: torch.Tensor,
+                            baselines: torch.Tensor, target) -> torch.Tensor:
+        """DeepLiftShap attribution with the baseline set chunked to bound the
+        ~2*B*chunk-row activation memory some HV recommenders build in one
+        forward (e.g. NCF's ``[rows, V, 2*hidden]`` interaction tensor,
+        ``ncf.py`` ``forward()``). DeepLiftShap's per-input attribution is the
+        *unweighted mean* of per-baseline DeepLift attributions (captum
+        ``DeepLiftShap._compute_mean_across_baselines``); by linearity of the
+        mean, combining per-chunk means via a size-weighted average over a
+        partition of the baseline set reproduces the identical value (up to
+        floating-point summation order) as one unchunked call over all
+        baselines.
+        """
+        n = baselines.shape[0]
+        if n <= self.max_baseline_batch:
+            with torch.enable_grad():
+                return dls.attribute(inputs, baselines=baselines, target=target)
+
+        total = None
+        with torch.enable_grad():
+            for start, end in self._chunk_bounds(n, self.max_baseline_batch):
+                chunk = baselines[start:end]
+                weighted = dls.attribute(inputs, baselines=chunk, target=target) * (end - start)
+                total = weighted if total is None else total + weighted
+        return total / n
+
     # ── Core explain ──────────────────────────────────────────────────────────
 
     def explain(self, inp: ExplainInput, *, ke: int | None = None) -> Attributions:
@@ -198,9 +244,9 @@ class DeepLiftShapExplainer(BaseExplainer):
             multiply_by_inputs=self.multiply_by_inputs,
         )
         # The evaluator runs under no_grad and the model is frozen; DeepLift needs
-        # gradients w.r.t. the (captum-marked) input, so force grad locally.
-        with torch.enable_grad():
-            attr = dls.attribute(history, baselines=baselines, target=targets)  # [B, V]
+        # gradients w.r.t. the (captum-marked) input, so force grad locally
+        # (handled inside _attribute_chunked).
+        attr = self._attribute_chunked(dls, history, baselines, targets)  # [B, V]
 
         importance = attr.detach().masked_fill(
             ~inp.explainable_mask.to(dev), float("-inf")
@@ -247,12 +293,9 @@ class DeepLiftShapExplainer(BaseExplainer):
 
             wrapper = _SeqEmbWrapper(self.recommender, mask_c, last_pos)
             dls = self._dls_cls(wrapper, multiply_by_inputs=self.multiply_by_inputs)
-            with torch.enable_grad():
-                attr = dls.attribute(
-                    input_emb,
-                    baselines=baselines_emb,
-                    target=int(targets[b].item()),
-                )  # [1, Lc, H]
+            attr = self._attribute_chunked(
+                dls, input_emb, baselines_emb, int(targets[b].item())
+            )  # [1, Lc, H]
 
             tok_imp = attr.detach().norm(dim=-1).squeeze(0)         # [Lc]
             tok_imp = tok_imp[Lc - L :]                             # back to original L positions
@@ -300,6 +343,7 @@ def _build_shap(
         device=device,
         num_baselines=params.get("num_baselines", 20),
         baseline_pool_size=params.get("baseline_pool_size", 10),
+        max_baseline_batch=params.get("max_baseline_batch", 128),
         multiply_by_inputs=params.get("multiply_by_inputs", True),
         data_loader=params.get("data_loader"),
         seed=params.get("seed"),

@@ -110,7 +110,7 @@ class AttributionCache:
             # If the same user appears in two batches (shouldn't with
             # DistributedSampler(shuffle=False)), the later write wins —
             # both are equally valid for an unchanged input.
-            bucket[int(uid)] = rows[i]
+            bucket[int(uid)] = rows[i].clone()  # a view would pickle its whole [B, W] batch in gather_object
 
     def persistent_groups(self) -> list[tuple[str, int]]:
         """List ``(explainer, item_rank)`` keys with stored attributions."""
